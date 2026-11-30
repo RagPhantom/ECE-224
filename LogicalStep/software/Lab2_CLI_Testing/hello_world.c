@@ -488,49 +488,64 @@ int main(void)
                 break;
 
 
-            case 'p':          /* fp <len> - read and play file from current fp */
-                if (!xatoi(&ptr, &p1))
+            case 'p': {        /* fp <len> - play PCM bytes from the current position */
+                if (!xatoi(&ptr, &p1)) {
                     break;
-                ofs = File1.fptr;
-                int i = 0;
+                }
 
-                while (p1)
-		{
-/*
-		<<<<<<<<<<<<<<<<<<<<<<<<< YOUR fp CODE GOES IN HERE >>>>>>>>>>>>>>>>>>>>>>
-*/
-		if (!xatoi(&ptr, &p1))
-			break;
-		p2 = 0;
-		Timer = 0;
-		while (p1)
-		{
-			if ((uint32_t) p1 >= blen)
-			{
-				cnt = blen;
-				p1 -= blen;
-			}
-			else
-			{
-				cnt = p1;
-				p1 = 0;
-			}
-			res = f_read(&File1, Buff, cnt, &s2);
-			if (res != FR_OK)
-			{
-				put_rc(res); // output a read error if a read error occurs
-				break;
-			}
-			p2 += s2; // increment p2 by the s2 referenced value
-			if (cnt != s2) //error if cnt does not equal s2 referenced value ???
-				break;
-		}
-		xprintf("%lu bytes read with %lu kB/sec.\n", p2, Timer ? (p2 / Timer) : 0);
-		break;
+                /* Each stereo frame is four bytes: two for each channel. */
+                if (p1 <= 0 || (p1 % 4) != 0) {
+                    xprintf("Enter a positive byte count divisible by 4.\n");
+                    break;
+                }
 
-		}
-		xprintf("done\n");
-		break;
+                if (audio_dev == NULL) {
+                    xprintf("Audio device unavailable.\n");
+                    break;
+                }
+
+                /* Read SW1 and SW0 once for this playback. */
+                unsigned int mode = IORD(SWITCH_PIO_BASE, 0) & 0x3;
+                unsigned int frame_step = (mode == 2) ? 8 : 4;
+                unsigned int repeats = (mode == 1) ? 2 : 1;
+
+                while (p1 > 0) {
+                    /* Read up to one buffer or the remaining byte count. */
+                    cnt = sizeof(Buff);
+                    if (p1 < (long)cnt)
+                        cnt = p1;
+
+                    res = f_read(&File1, Buff, cnt, &s2);
+                    if (res != FR_OK) {
+                        put_rc(res);
+                        break;
+                    }
+                    /* Decode complete frames. WAV stores the low byte first. */
+                    /* Double speed skips every other stereo frame. */
+                    for (unsigned int i = 0; i + 3 < s2; i += frame_step){
+                        unsigned int left = Buff[i] | ((unsigned int)Buff[i + 1] << 8);
+                        unsigned int right = Buff[i + 2] | ((unsigned int)Buff[i + 3] << 8);
+                        /* Mono plays the left sample through both channels. */
+                        if (mode == 3)
+                        	right = left;
+                        for (unsigned int n = 0; n < repeats; n++) {
+                            while (alt_up_audio_write_fifo_space(audio_dev, ALT_UP_AUDIO_LEFT) == 0 ||
+                                   alt_up_audio_write_fifo_space(audio_dev, ALT_UP_AUDIO_RIGHT) == 0) {
+                                /* Wait for room in both channels. */
+                            }
+
+                            alt_up_audio_write_fifo(audio_dev, &left, 1, ALT_UP_AUDIO_LEFT);
+                            alt_up_audio_write_fifo(audio_dev, &right, 1, ALT_UP_AUDIO_RIGHT);
+                        }
+                    }
+
+                    p1 -= s2;
+                    /* A short read means we hit EOF before reading cnt bytes. */
+                    if (s2 < cnt)
+                        break;
+                }
+                break;
+            }
             case 'r':          /* fr <len> - read file */
                 if (!xatoi(&ptr, &p1))
                     break;
